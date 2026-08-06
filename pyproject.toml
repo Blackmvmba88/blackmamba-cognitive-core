@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "blackmamba-cognitive-core"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Motor cognitivo modular para construir aplicaciones interactivas basadas en IA"
 readme = "README.md"
 requires-python = ">=3.8"
@@ -52,6 +52,9 @@ Documentation = "https://github.com/Blackmvmba88/blackmamba-cognitive-core#readm
 where = ["."]
 include = ["blackmamba*"]
 exclude = ["tests*", "docs*", "examples*"]
+
+[tool.setuptools.dynamic]
+version = {attr = "blackmamba.__version__"}
 
 [tool.pytest.ini_options]
 minversion = "7.0"

@@ -187,6 +187,45 @@ async def test_route_skips_circuit_broken(registry, router, sample_input, sample
 
 
 @pytest.mark.asyncio
+async def test_route_fallback_uses_configured_order(
+    registry, router, sample_input, sample_context
+):
+    """Test that fallback routing honors the configured chain order."""
+    first = MockDomainProcessor("first", can_handle_result=True)
+    second = MockDomainProcessor("second", can_handle_result=True)
+    registry.register(first, priority=1)
+    registry.register(second, priority=10)
+    router.set_fallback_chain("primary", ["first", "second"])
+
+    result = await router.route_fallback("primary", sample_input, sample_context)
+
+    assert result is not None
+    assert result[0] == "first"
+
+
+@pytest.mark.asyncio
+async def test_route_fallback_skips_unavailable_domains(
+    registry, router, sample_input, sample_context
+):
+    """Test that fallback routing skips disabled and circuit-broken domains."""
+    disabled = MockDomainProcessor("disabled", can_handle_result=True)
+    broken = MockDomainProcessor("broken", can_handle_result=True)
+    available = MockDomainProcessor("available", can_handle_result=True)
+    registry.register(disabled)
+    registry.register(broken)
+    registry.register(available)
+    registry.disable("disabled")
+    for _ in range(5):
+        router.record_failure("broken")
+    router.set_fallback_chain("primary", ["disabled", "broken", "available"])
+
+    result = await router.route_fallback("primary", sample_input, sample_context)
+
+    assert result is not None
+    assert result[0] == "available"
+
+
+@pytest.mark.asyncio
 async def test_routing_strategy_scoring():
     """Test default routing strategy scoring"""
     strategy = DefaultRoutingStrategy()

@@ -3,7 +3,7 @@ BlackMamba Cognitive Core
 Motor cognitivo modular para construir aplicaciones interactivas basadas en IA
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __author__ = "BlackMamba"
 
 from blackmamba.core.engine import CognitiveEngine

@@ -117,31 +117,7 @@ class CognitiveEngine:
             # Find appropriate domain processor
             processor = await self._select_domain_processor(input_data, context)
 
-            if processor:
-                context.domain = processor.domain_name
-                logger.info(f"Selected domain processor: {processor.domain_name}")
-
-            # Analysis phase
-            context.stage = ProcessingStage.ANALYZING
-            analysis_results = await self._analyze(input_data, context, processor)
-            context.analysis_results = analysis_results
-
-            # Store in memory if available
-            if self.memory_store:
-                memory_id = await self.memory_store.store(
-                    key=f"input_{input_data.id}",
-                    value={"input": input_data.model_dump(), "analysis": analysis_results},
-                    tags=(
-                        [input_data.type.value, context.domain]
-                        if context.domain
-                        else [input_data.type.value]
-                    ),
-                )
-                context.memory_refs.append(memory_id)
-
-            # Synthesis phase
-            context.stage = ProcessingStage.SYNTHESIZING
-            response = await self._synthesize(input_data, context, analysis_results, processor)
+            response = await self._process_with_fallback(input_data, context, processor)
 
             # Mark as completed
             context.stage = ProcessingStage.COMPLETED
@@ -168,10 +144,6 @@ class CognitiveEngine:
             if result:
                 domain_name, processor, score = result
                 logger.debug(f"Router selected {domain_name} (score={score.score:.2f})")
-                
-                # Record success for circuit breaker
-                self._router.record_success(domain_name)
-                
                 return processor
             return None
         else:
@@ -180,6 +152,85 @@ class CognitiveEngine:
                 if await processor.can_handle(input_data, context):
                     return processor
             return None
+
+    async def _process_with_fallback(
+        self,
+        input_data: Input,
+        context: ProcessingContext,
+        processor: Optional[DomainProcessor],
+    ) -> Response:
+        """Run a processor and retry through its configured fallback chain."""
+        current_processor = processor
+        attempted_domains = set()
+
+        while True:
+            if current_processor:
+                context.domain = current_processor.domain_name
+                attempted_domains.add(context.domain)
+                logger.info(f"Selected domain processor: {context.domain}")
+
+            context.stage = ProcessingStage.ANALYZING
+            try:
+                analysis_results = await self._analyze(input_data, context, current_processor)
+            except Exception:
+                fallback = await self._fallback_after_failure(
+                    current_processor, input_data, context, attempted_domains
+                )
+                if fallback:
+                    current_processor = fallback
+                    continue
+                raise
+
+            context.analysis_results = analysis_results
+
+            if self.memory_store:
+                memory_id = await self.memory_store.store(
+                    key=f"input_{input_data.id}",
+                    value={"input": input_data.model_dump(), "analysis": analysis_results},
+                    tags=(
+                        [input_data.type.value, context.domain]
+                        if context.domain
+                        else [input_data.type.value]
+                    ),
+                )
+                if memory_id not in context.memory_refs:
+                    context.memory_refs.append(memory_id)
+
+            context.stage = ProcessingStage.SYNTHESIZING
+            try:
+                response = await self._synthesize(
+                    input_data, context, analysis_results, current_processor
+                )
+            except Exception:
+                fallback = await self._fallback_after_failure(
+                    current_processor, input_data, context, attempted_domains
+                )
+                if fallback:
+                    current_processor = fallback
+                    continue
+                raise
+
+            if current_processor and self._router:
+                self._router.record_success(current_processor.domain_name)
+            return response
+
+    async def _fallback_after_failure(
+        self,
+        processor: Optional[DomainProcessor],
+        input_data: Input,
+        context: ProcessingContext,
+        attempted_domains: set,
+    ) -> Optional[DomainProcessor]:
+        """Record a processor failure and select its next configured fallback."""
+        if not processor or not self._router:
+            return None
+
+        domain_name = processor.domain_name
+        self._router.record_failure(domain_name)
+        result = await self._router.route_fallback(
+            domain_name, input_data, context, exclude=list(attempted_domains)
+        )
+        return result[1] if result else None
 
     async def _analyze(
         self, input_data: Input, context: ProcessingContext, processor: Optional[DomainProcessor]

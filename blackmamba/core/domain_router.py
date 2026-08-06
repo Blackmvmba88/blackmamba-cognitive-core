@@ -242,6 +242,7 @@ class DomainRouter:
         self,
         input_data: Input,
         context: ProcessingContext,
+        failed_domain: Optional[str] = None,
     ) -> Optional[Tuple[str, DomainProcessor, RoutingScore]]:
         """
         Route with automatic fallback chain support
@@ -253,21 +254,42 @@ class DomainRouter:
         Returns:
             Tuple of (domain_name, processor, score) or None if all fail
         """
-        # Try primary routing
-        result = await self.route(input_data, context)
-        
-        if result:
-            domain_name, processor, score = result
-            
-            # Check if this domain has fallbacks
-            fallbacks = self.get_fallback_chain(domain_name)
-            
-            if fallbacks:
-                logger.debug(f"Domain {domain_name} has fallback chain: {fallbacks}")
-            
-            return result
-        
-        logger.warning("Primary routing failed, no fallback attempted")
+        if failed_domain:
+            return await self.route_fallback(failed_domain, input_data, context)
+        return await self.route(input_data, context)
+
+    async def route_fallback(
+        self,
+        failed_domain: str,
+        input_data: Input,
+        context: ProcessingContext,
+        exclude: Optional[List[str]] = None,
+    ) -> Optional[Tuple[str, DomainProcessor, RoutingScore]]:
+        """Select the first available processor in a domain's fallback chain."""
+        excluded_domains = set(exclude or [])
+        for domain_name in self.get_fallback_chain(failed_domain):
+            if domain_name in excluded_domains or self._is_circuit_broken(domain_name):
+                continue
+
+            info = self.registry.get_info(domain_name)
+            if not info or not info.enabled:
+                continue
+
+            score = await self.strategy.score(
+                domain_name=domain_name,
+                processor=info.processor,
+                input_data=input_data,
+                context=context,
+                priority=info.priority,
+                health=info.health,
+            )
+            if score.can_handle:
+                logger.info(
+                    f"Routing from failed domain {failed_domain} to fallback {domain_name}"
+                )
+                return domain_name, info.processor, score
+
+        logger.warning(f"No fallback available for failed domain {failed_domain}")
         return None
     
     async def route_all(

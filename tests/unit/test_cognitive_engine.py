@@ -1,6 +1,29 @@
 """Unit tests for cognitive engine"""
 import pytest
+from blackmamba.core.engine import CognitiveEngine
+from blackmamba.core.interfaces import DomainProcessor
 from blackmamba.core.types import InputType
+from tests.unit.test_domain_registry import MockDomainProcessor
+
+
+class FailingDomainProcessor(DomainProcessor):
+    """Domain processor that fails during analysis."""
+
+    def __init__(self, name="primary"):
+        self.name = name
+
+    @property
+    def domain_name(self):
+        return self.name
+
+    async def can_handle(self, input_data, context):
+        return True
+
+    async def analyze(self, input_data, context):
+        raise RuntimeError("domain failed")
+
+    async def synthesize(self, input_data, context, analysis_results):
+        raise AssertionError("synthesize should not be called")
 
 
 @pytest.mark.asyncio
@@ -85,3 +108,51 @@ async def test_get_memory_context(cognitive_engine, input_processor):
     context = await cognitive_engine.get_memory_context(["text"])
     
     assert len(context) > 0
+
+
+@pytest.mark.asyncio
+async def test_registry_engine_uses_fallback_and_records_failure(input_processor):
+    """Test that execution failures trigger the configured fallback."""
+    engine = CognitiveEngine(use_registry=True)
+    engine.register_domain_processor(FailingDomainProcessor(), priority=10)
+    engine.register_domain_processor(MockDomainProcessor("fallback"), priority=1)
+    engine.router.set_fallback_chain("primary", ["fallback"])
+    input_data = await input_processor.process_text("Texto")
+
+    response = await engine.process(input_data)
+
+    assert response.input_id == input_data.id
+    assert engine.router.get_stats()["circuit_breaker_failures"]["primary"] == 1
+
+
+@pytest.mark.asyncio
+async def test_registry_engine_does_not_record_success_before_execution(input_processor):
+    """Test that a failed execution is not reported as a routing success."""
+    engine = CognitiveEngine(use_registry=True)
+    engine.register_domain_processor(FailingDomainProcessor())
+    engine.router.record_failure("primary")
+    input_data = await input_processor.process_text("Texto")
+
+    with pytest.raises(RuntimeError, match="domain failed"):
+        await engine.process(input_data)
+
+    assert engine.router.get_stats()["circuit_breaker_failures"]["primary"] == 2
+
+
+@pytest.mark.asyncio
+async def test_registry_engine_stops_cyclic_fallbacks(input_processor):
+    """Test that cyclic fallback chains do not retry forever."""
+    primary = FailingDomainProcessor()
+    fallback = FailingDomainProcessor("fallback")
+    engine = CognitiveEngine(use_registry=True)
+    engine.register_domain_processor(primary, priority=10)
+    engine.register_domain_processor(fallback, priority=1)
+    engine.router.set_fallback_chain("primary", ["fallback"])
+    engine.router.set_fallback_chain("fallback", ["primary"])
+    input_data = await input_processor.process_text("Texto")
+
+    with pytest.raises(RuntimeError, match="domain failed"):
+        await engine.process(input_data)
+
+    failures = engine.router.get_stats()["circuit_breaker_failures"]
+    assert failures == {"primary": 1, "fallback": 1}
