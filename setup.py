@@ -2,6 +2,11 @@
 Setup script for BlackMamba Cognitive Core
 """
 from setuptools import setup, find_packages
+import re
+
+
+with open('blackmamba/__init__.py', encoding='utf-8') as f:
+    version = re.search(r'^__version__ = "([^"]+)"', f.read(), re.MULTILINE).group(1)
 
 # Read requirements
 with open('requirements.txt') as f:
@@ -20,7 +25,7 @@ with open('README.md', encoding='utf-8') as f:
 
 setup(
     name='blackmamba-cognitive-core',
-    version='0.2.0',
+    version=version,
     author='BlackMamba',
     author_email='blackmvmba88@example.com',
     description='Motor cognitivo modular para construir aplicaciones interactivas basadas en IA',

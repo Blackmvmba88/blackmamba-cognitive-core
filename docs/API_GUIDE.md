@@ -37,7 +37,7 @@ Respuesta:
 ```json
 {
   "status": "running",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "domains": ["text_analysis", "event_processing"],
   "memory_enabled": true
 }
